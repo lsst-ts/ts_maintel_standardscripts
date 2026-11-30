@@ -53,6 +53,8 @@ class PrepareForOnSky(salobj.BaseScript):
     on-sky operations on MTCS and LSSTCam.
     Setting up LSSTCam with filter 'FILTER': before configuring LSSTCam with
     the specified filter.
+    Returning rotator to ROT deg: after a filter change, before moving the
+    rotator back to the target angle.
     Ensure OCPS:101 is enabled: before checking its summary state and enabling
     it if necessary.
     Assert that MTM1M3TS is not in engineering mode: before running prepare
@@ -72,6 +74,7 @@ class PrepareForOnSky(salobj.BaseScript):
         self.target_az = None
         self.target_el = None
         self.target_rot = None
+        self.target_filter = None
 
     @classmethod
     def get_schema(cls):
@@ -231,7 +234,7 @@ class PrepareForOnSky(salobj.BaseScript):
             self.lsstcam.disable_checks_for_components(components=config.ignore)
 
         filter_value = getattr(config, "filter", "i_39")
-        self.filter = self.map_filter_value(filter_value)
+        self.target_filter = self.map_filter_value(filter_value)
 
         if hasattr(config, "homing_attempts"):
             self.homing_attempts = config.homing_attempts
@@ -317,13 +320,22 @@ class PrepareForOnSky(salobj.BaseScript):
             target_rot=self.target_rot,
         )
 
-        await self.checkpoint(f"Setting up LSSTCam with filter '{self.filter}'.")
+        await self.checkpoint(f"Setting up LSSTCam with filter '{self.target_filter}'.")
 
         await self.lsstcam.assert_all_enabled(
             message="All LSSTCam components need to be enabled to prepare for on-sky observations."
         )
 
-        await self.lsstcam.setup_instrument(filter=self.filter)
+        initial_filter = await self.lsstcam.get_current_filter()
+
+        await self.lsstcam.setup_instrument(filter=self.target_filter)
+
+        if initial_filter != self.target_filter:
+            target_rot = (
+                self.mtcs.tel_park_rot if self.target_rot is None else self.target_rot
+            )
+            await self.checkpoint(f"Returning rotator to {target_rot} deg.")
+            await self.mtcs.move_rotator(position=target_rot)
 
         await self.checkpoint("Ensure OCPS:101 is enabled.")
         await self.ensure_ocps_enabled()
