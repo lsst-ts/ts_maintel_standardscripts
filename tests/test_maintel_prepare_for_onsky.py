@@ -48,6 +48,11 @@ class TestPrepareForOnSky(
             intended_usage=LSSTCamUsages.DryTest,
         )
 
+        # By default the configured filter is already in the beam, so the
+        # rotator is not moved after setup_instrument.
+        self.script.lsstcam.get_current_filter = mock.AsyncMock(return_value="i_39")
+        self.script.mtcs.move_rotator = mock.AsyncMock()
+
         # Mock OCPS:101 remote
         self.script.ocps = mock.Mock()
         self.script.ocps.start_task = mock.AsyncMock()
@@ -75,7 +80,7 @@ class TestPrepareForOnSky(
         async with self.make_script():
             await self.configure_script()
 
-            assert self.script.filter == "i_39"
+            assert self.script.target_filter == "i_39"
             assert self.script.target_az is None
             assert self.script.target_el is None
             assert self.script.target_rot is None
@@ -108,13 +113,13 @@ class TestPrepareForOnSky(
         async with self.make_script():
             await self.configure_script(filter="i")
 
-            assert self.script.filter == "i_39"
+            assert self.script.target_filter == "i_39"
 
     async def test_configure_filter_full_name(self):
         async with self.make_script():
             await self.configure_script(filter="r_57")
 
-            assert self.script.filter == "r_57"
+            assert self.script.target_filter == "r_57"
 
     async def test_configure_invalid_filter(self):
         async with self.make_script():
@@ -229,6 +234,85 @@ class TestPrepareForOnSky(
                 target_el=65.0,
                 target_rot=5.0,
             )
+
+    async def test_run_filter_change_returns_rotator_to_target(self):
+        async with self.make_script():
+            await self.configure_script(filter="r", target_rot=5.0)
+
+            self.script.mtcs.assert_all_enabled = unittest.mock.AsyncMock()
+            self.script.lsstcam.assert_all_enabled = unittest.mock.AsyncMock()
+            self.script.mtcs.prepare_for_onsky = unittest.mock.AsyncMock()
+            self.script.lsstcam.setup_instrument = unittest.mock.AsyncMock()
+            self.script.lsstcam.get_current_filter.return_value = "i_39"
+
+            # Record the order of the filter change and the rotator move.
+            call_order = unittest.mock.Mock()
+            call_order.attach_mock(
+                self.script.lsstcam.setup_instrument, "setup_instrument"
+            )
+            call_order.attach_mock(self.script.mtcs.move_rotator, "move_rotator")
+
+            await self.run_script()
+
+            self.script.lsstcam.setup_instrument.assert_awaited_once_with(filter="r_57")
+            self.script.mtcs.move_rotator.assert_awaited_once_with(position=5.0)
+            assert call_order.mock_calls == [
+                unittest.mock.call.setup_instrument(filter="r_57"),
+                unittest.mock.call.move_rotator(position=5.0),
+            ]
+
+    async def test_run_filter_change_returns_rotator_to_park_rot(self):
+        async with self.make_script():
+            await self.configure_script(filter="r")
+
+            self.script.mtcs.assert_all_enabled = unittest.mock.AsyncMock()
+            self.script.lsstcam.assert_all_enabled = unittest.mock.AsyncMock()
+            self.script.mtcs.prepare_for_onsky = unittest.mock.AsyncMock()
+            self.script.lsstcam.setup_instrument = unittest.mock.AsyncMock()
+            self.script.lsstcam.get_current_filter.return_value = "i_39"
+            self.script.mtcs.tel_park_rot = 10.0
+
+            await self.run_script()
+
+            self.script.mtcs.move_rotator.assert_awaited_once_with(position=10.0)
+
+    async def test_run_filter_change_target_rot_at_filter_change_position(self):
+        # The rotator is already at the target after the filter change.
+        # move_rotator is still called and skips the move itself when the
+        # rotator is within tolerance.
+        for target_rot in (0.0, None):
+            with self.subTest(target_rot=target_rot):
+                async with self.make_script():
+                    await self.configure_script(filter="r", target_rot=target_rot)
+
+                    self.script.mtcs.assert_all_enabled = unittest.mock.AsyncMock()
+                    self.script.lsstcam.assert_all_enabled = unittest.mock.AsyncMock()
+                    self.script.mtcs.prepare_for_onsky = unittest.mock.AsyncMock()
+                    self.script.lsstcam.setup_instrument = unittest.mock.AsyncMock()
+                    self.script.lsstcam.get_current_filter.return_value = "i_39"
+
+                    await self.run_script()
+
+                    self.script.lsstcam.setup_instrument.assert_awaited_once_with(
+                        filter="r_57"
+                    )
+                    self.script.mtcs.move_rotator.assert_awaited_once_with(position=0.0)
+
+    async def test_run_filter_unchanged_does_not_move_rotator(self):
+        async with self.make_script():
+            await self.configure_script(filter="i", target_rot=5.0)
+
+            self.script.mtcs.assert_all_enabled = unittest.mock.AsyncMock()
+            self.script.lsstcam.assert_all_enabled = unittest.mock.AsyncMock()
+            self.script.mtcs.prepare_for_onsky = unittest.mock.AsyncMock()
+            self.script.lsstcam.setup_instrument = unittest.mock.AsyncMock()
+            self.script.lsstcam.get_current_filter.return_value = "i_39"
+
+            await self.run_script()
+
+            self.script.lsstcam.get_current_filter.assert_awaited_once_with()
+            self.script.lsstcam.setup_instrument.assert_awaited_once_with(filter="i_39")
+            self.script.mtcs.move_rotator.assert_not_awaited()
 
     async def test_abnormal_cleanup_stops_tracking(self):
         async with self.make_script():

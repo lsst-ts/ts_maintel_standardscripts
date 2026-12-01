@@ -1,0 +1,2 @@
+Updated ``maintel/prepare_for/onsky.py`` to move the rotator back to the target angle after a filter change.
+The filter change leaves the rotator at the filter change position (0 deg), so with a non-zero ``target_rot`` the script used to end at the wrong angle.
