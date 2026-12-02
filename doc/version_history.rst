@@ -8,6 +8,25 @@ Version History
 
 .. towncrier release notes start
 
+v0.11.1 (2026-12-02)
+====================
+
+Bug Fixes
+---------
+
+- Updated ``maintel/prepare_for/flat.py`` to restrict the ``MTM1M3TS`` remote to the ``summaryState`` and ``engineeringMode`` events. (`RSO-1174 <https://rubinobs.atlassian.net//browse/RSO-1174>`_)
+- Updated ``maintel/daytime_checkout/base_telescope_checkout.py`` to restrict the ``MTM1M3TS`` remote to the ``summaryState`` and ``engineeringMode`` events. (`RSO-1174 <https://rubinobs.atlassian.net//browse/RSO-1174>`_)
+- Removed the ``slew_flags`` schema default in ``maintel/ensure_onsky_readiness.py``.
+  The default caused the ``slew_flags`` and  ``enable_flags`` deprecation warning to be logged on every run. 
+  It is now only logged when those options are passed. (`RSO-1174 <https://rubinobs.atlassian.net//browse/RSO-1174>`_)
+- Updated ``maintel/prepare_for/onsky.py`` to restrict the ``OCPS:101`` remote to the ``summaryState`` event and the ``MTM1M3TS`` remote to the ``summaryState`` and ``engineeringMode`` events. (`RSO-1174 <https://rubinobs.atlassian.net//browse/RSO-1174>`_)
+- Updated ``maintel/ensure_onsky_readiness.py`` to restrict the ``OCPS:101`` remote to the ``summaryState`` event and the ``MTM1M3TS`` remote to the ``summaryState`` and ``engineeringMode`` events.
+  Subscribing to every OCPS topic made the script hang during configuration while loading old OCPS log messages. (`RSO-1174 <https://rubinobs.atlassian.net//browse/RSO-1174>`_)
+- Updated ``maintel/prepare_for/onsky.py`` to move the rotator back to the target angle after a filter change.
+  The filter change leaves the rotator at the filter change position (0 deg), so with a non-zero ``target_rot`` the script used to end at the wrong angle. (`RSO-1229 <https://rubinobs.atlassian.net//browse/RSO-1229>`_)
+- In ``maintel/daytime_checkout/base_telescope_checkout.py``, start tracking from the setup position before slewing to the tracking target, so the mount does not unwrap azimuth unnecessarily. (`RSO-1232 <https://rubinobs.atlassian.net//browse/RSO-1232>`_)
+
+
 v0.11.0 (2026-11-20)
 ====================
 
