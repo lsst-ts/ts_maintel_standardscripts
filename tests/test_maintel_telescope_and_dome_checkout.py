@@ -73,7 +73,9 @@ class TestTelescopeAndDomeCheckout(
         self.script.mtcs.radec_from_azel = mock.Mock(
             return_value=types.SimpleNamespace(ra=1.0, dec=-2.0)
         )
+        self.script.mtcs.start_tracking = mock.AsyncMock()
         self.script.mtcs.slew_icrs = mock.AsyncMock()
+        self.script.pre_track_duration = 0.0
         self.script.mtcs.wait_for_dome_azel_inposition = mock.AsyncMock()
         self.script.mtcs.check_tracking = mock.AsyncMock()
         self.script.mtcs.stop_tracking = mock.AsyncMock()
@@ -173,7 +175,12 @@ class TestTelescopeAndDomeCheckout(
             async def assert_dome_wait_disabled(**kwargs):
                 assert not self.script.mtcs.check.mtdome
 
-            self.script.mtcs.slew_icrs.side_effect = assert_dome_wait_disabled
+            async def assert_tracking_started(**kwargs):
+                assert not self.script.mtcs.check.mtdome
+                self.script.mtcs.start_tracking.assert_awaited_once_with()
+
+            self.script.mtcs.start_tracking.side_effect = assert_dome_wait_disabled
+            self.script.mtcs.slew_icrs.side_effect = assert_tracking_started
             await self.run_script()
 
             self.script.mtcs.assert_all_enabled.assert_awaited_once_with()
@@ -185,6 +192,7 @@ class TestTelescopeAndDomeCheckout(
                 az=self.script.mtcs.tel_park_az - self.script.delta_az,
                 el=self.script.mtcs.tel_park_el - self.script.delta_el,
             )
+            self.script.mtcs.start_tracking.assert_awaited_once_with()
             self.script.mtcs.slew_icrs.assert_awaited_once_with(
                 ra=1.0,
                 dec=-2.0,
@@ -216,6 +224,8 @@ class TestTelescopeAndDomeCheckout(
             self.script.mtcs.set_telescope_and_dome_checkout_final_state.assert_awaited_once_with(
                 check_dome=False
             )
+            self.script.mtcs.start_tracking.assert_awaited_once_with()
+            self.script.mtcs.slew_icrs.assert_awaited_once()
             self.script.mtcs.wait_for_dome_azel_inposition.assert_not_awaited()
 
     async def test_run_fails_mtm1m3ts_after_finalization(self):
