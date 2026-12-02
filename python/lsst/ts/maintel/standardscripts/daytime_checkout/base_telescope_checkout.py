@@ -21,6 +21,7 @@
 
 __all__ = ["BaseTelescopeCheckout"]
 
+import asyncio
 import types
 import typing
 
@@ -59,8 +60,8 @@ class BaseTelescopeCheckout(salobj.BaseScript):
     6. Slew to the tracked test target by subtracting ``delta_az`` and
        ``delta_el`` from the setup azimuth and elevation, and adding
        ``delta_rot`` to the setup rotator position using physical-sky
-       rotation. When checking the dome, wait for its azimuth and elevation
-       alignment while ignoring shutter vignetting.
+       rotation, without unwrapping azimuth. When checking the dome, wait
+       for it to align with the telescope while ignoring shutter vignetting.
     7. Verify tracking for ``track_duration``.
     8. If checking the dome, disable following.
     9. Return the TMA to the position defined by ``mtcs.tel_park_az``,
@@ -88,6 +89,9 @@ class BaseTelescopeCheckout(salobj.BaseScript):
     delta_el = 15.0
     delta_rot = 15.0
     track_duration = 30.0
+    # Time, in seconds, to track from the current position before slewing
+    # to the ICRS tracking target.
+    pre_track_duration = 5.0
 
     def __init__(self, index: int, descr: str) -> None:
         super().__init__(index=index, descr=descr)
@@ -286,16 +290,29 @@ class BaseTelescopeCheckout(salobj.BaseScript):
     async def slew_to_tracking_target(self) -> None:
         tracked_az = self.mtcs.tel_park_az - self.delta_az
         tracked_el = self.mtcs.tel_park_el - self.delta_el
+        tracked_rot = self.mtcs.tel_park_rot + self.delta_rot
         coordinate = self.mtcs.radec_from_azel(az=tracked_az, el=tracked_el)
 
         check_mtdome = self.mtcs.check.mtdome
         try:
             if self.include_dome:
                 self.mtcs.check.mtdome = False
+
+            # Start tracking from the current (setup) position, so the
+            # pointing component has a tracking state in the current azimuth
+            # wrap before the ICRS slew.
+            self.log.info(
+                "Starting tracking from the current position for "
+                f"{self.pre_track_duration}s."
+            )
+            await self.mtcs.start_tracking()
+            await asyncio.sleep(self.pre_track_duration)
+
+            self.log.info("Slewing to the ICRS tracking target.")
             await self.mtcs.slew_icrs(
                 ra=coordinate.ra,
                 dec=coordinate.dec,
-                rot=self.mtcs.tel_park_rot + self.delta_rot,
+                rot=tracked_rot,
                 rot_type=RotType.PhysicalSky,
                 target_name="CheckoutTracking",
             )

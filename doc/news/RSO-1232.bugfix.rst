@@ -1,0 +1,1 @@
+In ``maintel/daytime_checkout/base_telescope_checkout.py``, start tracking from the setup position before slewing to the tracking target, so the mount does not unwrap azimuth unnecessarily.
