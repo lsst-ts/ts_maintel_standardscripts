@@ -408,10 +408,11 @@ class PrepareForVent(salobj.BaseScript):
             or outside_temp - indoor_temp
             >= VENT_PARAMS.temperature_differential_threshold
         ):
-            self.log.info(
+            await self.checkpoint(
                 "Waiting for outside temperature to drop below in-dome "
                 f"temperature: outside={self._format_temperature(outside_temp)}, "
-                f"indoor={self._format_temperature(indoor_temp)}."
+                f"indoor={self._format_temperature(indoor_temp)}, "
+                f"limit={VENT_PARAMS.temperature_differential_threshold} C."
             )
             await asyncio.sleep(self.loop_wait_time)
 
