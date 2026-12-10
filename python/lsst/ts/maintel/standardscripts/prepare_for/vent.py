@@ -44,6 +44,14 @@ ESS_INDOOR_INDEX = 112
 
 VENT_PARAMS = mtcs_constants.SimonyiVentParameters()
 
+# Telescope elevation (deg) used for the mirror cover operations, to reduce
+# the chance of open/close operation failures.
+MIRROR_COVER_ELEVATION = 70.0
+
+# Optimal dome azimuth position (deg) to access the pneumatic louver controls
+# from L8.
+PNEUMATIC_LOUVER_AZ = 328.0
+
 
 class VentCondition(enum.IntEnum):
     TEMPERATURE_CONDITION_MET = enum.auto()
@@ -76,11 +84,11 @@ class PrepareForVent(salobj.BaseScript):
     sun-avoidance model responsible for capping any sun-facing louver in
     real time -- this script does not duplicate that logic (see
     `assert_eas_enabled`). By the time the sun reaches
-    ``VENT_PARAMS.sun_elevation_stop`` the dome shutter and all louvers are
+    ``sun_elevation_stop`` the dome shutter and all louvers are
     fully opened and the script ends. If the temperature condition is never
     met, the dome is repositioned for the wind one last time and the
     shutter/louvers are opened directly once the sun reaches
-    ``VENT_PARAMS.sun_elevation_stop``, without the progressive adjustments.
+    ``sun_elevation_stop``, without the progressive adjustments.
 
     Parameters
     ----------
@@ -101,15 +109,24 @@ class PrepareForVent(salobj.BaseScript):
     - ``louvers``: either ``"all"`` (default; use all enabled louvers) or
       an explicit list of louver names (e.g. ``["A1", "E2"]``) to restrict
       to. Louvers outside this set are left uncommanded.
+    - ``sun_elevation_stop``: solar elevation (deg) at which the script ends
+      (default: -3). Overrides ``VENT_PARAMS.sun_elevation_stop``;
+      if `None`, ``VENT_PARAMS.sun_elevation_stop`` is used.
+    - ``park_dome_at_louver_position``: if `True` (default), end the script
+      by parking the dome at the pneumatic louver position (328 deg).
 
     **Checkpoints**
 
     - "Disabling dome following": before disabling dome following.
     - "Pointing dome shutter away from the sun": before the initial dome
       slew.
-    - "Pointing telescope to initial dome azimuth": before the one-time
-      telescope move.
+    - "Pointing telescope to higher elevation for mirror cover operation":
+      before moving the telescope to ``MIRROR_COVER_ELEVATION`` for the
+      mirror cover operation.
     - "Closing mirror covers": before closing the mirror covers.
+    - "Pointing telescope to initial dome azimuth": before moving the
+      telescope back to ``VENT_PARAMS.tel_vent_elevation`` once the mirror
+      covers are closed.
     - "Waiting for outside temperature to drop below in-dome temperature":
       before the temperature gate.
     - "Sun at ... deg elevation, waiting ...s for sun to drop below ... deg
@@ -132,6 +149,8 @@ class PrepareForVent(salobj.BaseScript):
       condition was met; opening dome shutters and louvers to 100 percent":
       if venting never started because the temperature condition was never
       met.
+    - "Parking dome at pneumatic louver position (... deg)": at the end of
+      the script, if ``park_dome_at_louver_position`` is enabled.
     """
 
     def __init__(self, index):
@@ -156,6 +175,8 @@ class PrepareForVent(salobj.BaseScript):
             maxlen=30
         )
         self.louvers = "all"
+        self.sun_elevation_stop = VENT_PARAMS.sun_elevation_stop
+        self.park_dome_at_louver_position = True
         self._active_louvers = None
 
         # Last position actually commanded, so open_dome_shutter_if_needed
@@ -189,6 +210,21 @@ class PrepareForVent(salobj.BaseScript):
                     minItems: 1
                     uniqueItems: true
                 default: all
+              sun_elevation_stop:
+                description: >-
+                  Solar elevation (deg) at which the script ends. By this
+                  point the dome shutter and louvers are fully open. If
+                  null, fall back to the default venting parameter value.
+                anyOf:
+                  - type: number
+                  - type: "null"
+                default: -3.0
+              park_dome_at_louver_position:
+                description: >-
+                  If true, end the script by parking the dome at the
+                  pneumatic louver position ({PNEUMATIC_LOUVER_AZ} deg).
+                type: boolean
+                default: true
             additionalProperties: false
         """
         return yaml.safe_load(schema_yaml)
@@ -203,6 +239,12 @@ class PrepareForVent(salobj.BaseScript):
         """
         self.config = config
         self.louvers = config.louvers
+        self.park_dome_at_louver_position = config.park_dome_at_louver_position
+        self.sun_elevation_stop = (
+            VENT_PARAMS.sun_elevation_stop
+            if config.sun_elevation_stop is None
+            else config.sun_elevation_stop
+        )
 
         if self.mtcs is None:
             self.mtcs = MTCS(
@@ -285,7 +327,7 @@ class PrepareForVent(salobj.BaseScript):
 
     def set_metadata(self, metadata):
         metadata.duration = self.estimate_time_until_sun_elevation(
-            VENT_PARAMS.sun_elevation_stop
+            self.sun_elevation_stop
         )
 
     def estimate_time_until_sun_elevation(self, elevation):
@@ -387,7 +429,7 @@ class PrepareForVent(salobj.BaseScript):
             ``VentCondition.TEMPERATURE_CONDITION_MET`` once the outside
             temperature is close enough to the in-dome temperature.
             ``VentCondition.SUN_ELEVATION`` if the sun reaches
-            ``VENT_PARAMS.sun_elevation_stop`` before that happens.
+            ``self.sun_elevation_stop`` before that happens.
         """
         outside_temp = (
             float(np.median(self._outside_temperature_history))
@@ -402,16 +444,17 @@ class PrepareForVent(salobj.BaseScript):
 
         _, sun_el = self.mtcs.get_sun_azel()
 
-        while sun_el > VENT_PARAMS.sun_elevation_stop and (
+        while sun_el > self.sun_elevation_stop and (
             outside_temp is None
             or indoor_temp is None
             or outside_temp - indoor_temp
             >= VENT_PARAMS.temperature_differential_threshold
         ):
-            self.log.info(
+            await self.checkpoint(
                 "Waiting for outside temperature to drop below in-dome "
                 f"temperature: outside={self._format_temperature(outside_temp)}, "
-                f"indoor={self._format_temperature(indoor_temp)}."
+                f"indoor={self._format_temperature(indoor_temp)}, "
+                f"limit={VENT_PARAMS.temperature_differential_threshold} C."
             )
             await asyncio.sleep(self.loop_wait_time)
 
@@ -443,7 +486,7 @@ class PrepareForVent(salobj.BaseScript):
             return VentCondition.TEMPERATURE_CONDITION_MET
         else:
             self.log.warning(
-                f"Sun reached {VENT_PARAMS.sun_elevation_stop} deg "
+                f"Sun reached {self.sun_elevation_stop} deg "
                 "(venting stop limit) before the temperature condition was "
                 "met."
             )
@@ -639,7 +682,7 @@ class PrepareForVent(salobj.BaseScript):
         """Track the sun's descent, keeping the dome safely positioned
         relative to the sun and opening the shutter/louvers fully as the
         sun gets lower, until the sun reaches
-        ``VENT_PARAMS.sun_elevation_stop``. By the time this loop exits, the
+        ``self.sun_elevation_stop``. By the time this loop exits, the
         shutter and louvers are already fully open (they reach that state
         once the sun is at or below ``VENT_PARAMS.sun_elevation_horizon``;
         see below).
@@ -674,7 +717,7 @@ class PrepareForVent(salobj.BaseScript):
         repositioned_for_wind_after_sunset = False
         sun_az, sun_el = self.mtcs.get_sun_azel()
 
-        while sun_el > VENT_PARAMS.sun_elevation_stop:
+        while sun_el > self.sun_elevation_stop:
             full_positions = {louver.name: 100.0 for louver in MTDome.Louver}
 
             if sun_el > VENT_PARAMS.sun_elevation_horizon:
@@ -767,9 +810,29 @@ class PrepareForVent(salobj.BaseScript):
         )
         await self.mtcs.slew_dome_to(dome_target_az)
 
-        await self.checkpoint("Pointing telescope to initial dome azimuth.")
+        await self.checkpoint(
+            "Pointing telescope to higher elevation for mirror cover operation."
+        )
 
         tel_az = angle_wrap_center(dome_target_az).deg
+
+        self.log.info(
+            f"Pointing telescope to {tel_az:.1f} deg az (with the dome) at "
+            f"{MIRROR_COVER_ELEVATION} deg elevation for mirror cover operations."
+        )
+        await self.mtcs.point_azel(
+            target_name="Mirror Cover Position",
+            az=tel_az,
+            el=MIRROR_COVER_ELEVATION,
+            rot_tel=self.mtcs.tel_park_rot,
+            wait_dome=False,
+        )
+        await self.mtcs.stop_tracking()
+
+        await self.checkpoint("Closing mirror covers.")
+        await self.mtcs.close_m1_cover()
+
+        await self.checkpoint("Pointing telescope to initial dome azimuth.")
 
         self.log.info(
             f"Pointing telescope to {tel_az:.1f} deg az (with the dome) at "
@@ -783,9 +846,6 @@ class PrepareForVent(salobj.BaseScript):
             wait_dome=False,
         )
         await self.mtcs.stop_tracking()
-
-        await self.checkpoint("Closing mirror covers.")
-        await self.mtcs.close_m1_cover()
 
         outside_temp = (
             float(np.median(self._outside_temperature_history))
@@ -810,7 +870,7 @@ class PrepareForVent(salobj.BaseScript):
             await self.vent_while_sun_sets()
         elif vent_condition == VentCondition.SUN_ELEVATION:
             await self.checkpoint(
-                f"Sun reached {VENT_PARAMS.sun_elevation_stop} deg "
+                f"Sun reached {self.sun_elevation_stop} deg "
                 "(venting stop limit) before the temperature condition was "
                 "met; opening dome shutters and louvers to 100 percent."
             )
@@ -823,3 +883,10 @@ class PrepareForVent(salobj.BaseScript):
             await self.open_dome_louvers_if_needed(
                 self.get_enabled_louver_positions(full_positions)
             )
+
+        if self.park_dome_at_louver_position:
+            await self.checkpoint(
+                "Parking dome at pneumatic louver position "
+                f"({PNEUMATIC_LOUVER_AZ} deg)."
+            )
+            await self.mtcs.slew_dome_to(PNEUMATIC_LOUVER_AZ)
