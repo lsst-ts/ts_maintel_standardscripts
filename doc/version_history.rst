@@ -8,6 +8,24 @@ Version History
 
 .. towncrier release notes start
 
+v0.12.0 (2026-12-10)
+====================
+
+New Features
+------------
+
+- Updated ``track_target_and_take_image_lsstcam.py`` to wait for the camera shutter to be closed before starting operations and refactored ``_take_data`` to finish early when the last image starts closing the shutter, allowing the script to end early and the next script to start. (`RSO-906 <https://rubinobs.atlassian.net//browse/RSO-906>`_)
+- In ``prepare_for/vent.py``, added a ``sun_elevation_stop`` configuration option to override the solar elevation at which the script ends (default -3 deg; ``null`` falls back to the default venting parameter). (`SSW-3289 <https://rubinobs.atlassian.net//browse/SSW-3289>`_)
+- In ``prepare_for/vent.py``, slewed the telescope up to 70 deg elevation for the mirror cover operations, then back to the venting elevation, to reduce the chance of mirror cover open/close operation failures. (`SSW-3289 <https://rubinobs.atlassian.net//browse/SSW-3289>`_)
+- In ``prepare_for/vent.py``, added a ``park_dome_at_louver_position`` configuration option (default True) to end the script by parking the dome at the pneumatic louver position (328 deg). (`SSW-3289 <https://rubinobs.atlassian.net//browse/SSW-3289>`_)
+
+
+Bug Fixes
+---------
+
+- In ``prepare_for/vent.py``, fixed a bug that prevented the checkpoint message from updating while waiting for the outside temperature to drop below the in-dome temperature. (`SSW-3289 <https://rubinobs.atlassian.net//browse/SSW-3289>`_)
+
+
 v0.11.1 (2026-12-02)
 ====================
 

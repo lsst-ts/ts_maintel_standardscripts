@@ -1,1 +1,0 @@
-In ``prepare_for/vent.py``, slewed the telescope up to 70 deg elevation for the mirror cover operations, then back to the venting elevation, to reduce the chance of mirror cover open/close operation failures.

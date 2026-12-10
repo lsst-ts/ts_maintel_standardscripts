@@ -1,1 +1,0 @@
-In ``prepare_for/vent.py``, added a ``sun_elevation_stop`` configuration option to override the solar elevation at which the script ends (default -3 deg; ``null`` falls back to the default venting parameter).
