@@ -99,6 +99,28 @@ class TestPrepareForVent(
 
             assert self.script.louvers == "all"
 
+    async def test_sun_elevation_stop_defaults_to_vent_params(self):
+        async with self.make_script():
+            assert self.script.sun_elevation_stop == VENT_PARAMS.sun_elevation_stop
+
+    async def test_config_defaults_sun_elevation_stop(self):
+        async with self.make_dry_script():
+            await self.configure_script()
+
+            assert self.script.sun_elevation_stop == -3.0
+
+    async def test_config_overrides_sun_elevation_stop(self):
+        async with self.make_dry_script():
+            await self.configure_script(sun_elevation_stop=-6.0)
+
+            assert self.script.sun_elevation_stop == -6.0
+
+    async def test_config_sun_elevation_stop_none_uses_vent_params(self):
+        async with self.make_dry_script():
+            await self.configure_script(sun_elevation_stop=None)
+
+            assert self.script.sun_elevation_stop == VENT_PARAMS.sun_elevation_stop
+
     async def test_config_accepts_explicit_louver_list(self):
         async with self.make_dry_script():
             await self.configure_script(louvers=["A1", "E2"])
@@ -123,7 +145,7 @@ class TestPrepareForVent(
             self.script._outside_temperature_history = collections.deque(maxlen=30)
             self.script._indoor_temperature_history = collections.deque(maxlen=30)
             self.script.mtcs.get_sun_azel = Mock(
-                return_value=(180.0, VENT_PARAMS.sun_elevation_stop)
+                return_value=(180.0, self.script.sun_elevation_stop)
             )
 
             vent_condition = await self.script.wait_for_vent_condition()
@@ -266,7 +288,7 @@ class TestPrepareForVent(
                     (200.0, 3.0),  # main loop iter A: between high and horizon
                     (45.0, -2.0),  # iter A end / iter B: at/below horizon (first)
                     (45.0, -3.0),  # iter B end / iter C: still at/below horizon
-                    (45.0, VENT_PARAMS.sun_elevation_stop),  # iter C end: loop exit
+                    (45.0, self.script.sun_elevation_stop),  # iter C end: loop exit
                 ]
             )
 
