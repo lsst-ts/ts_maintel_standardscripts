@@ -34,6 +34,7 @@ from lsst.ts.maintel.standardscripts.track_target_and_take_image_lsstcam import 
     TrackTargetAndTakeImageLSSTCam,
 )
 from lsst.ts.observatory.control import ROI, ROICommon, ROISpec
+from lsst.ts.observatory.control.base_camera import CameraShutterDetailedState
 from lsst.ts.observatory.control.utils import RotType
 from lsst.ts.xml.enums.MTAOS import ClosedLoopState
 from lsst.ts.xml.enums.Script import ScriptState
@@ -668,6 +669,9 @@ class TestMainTelTrackTargetAndTakeImageLSSTCam(
         self.script.lsstcam.take_object = unittest.mock.AsyncMock(
             side_effect=self.take_object_side_effect
         )
+        self.script.lsstcam.wait_for_camera_shutter_state = unittest.mock.AsyncMock(
+            side_effect=self.wait_for_camera_shutter_state_side_effect,
+        )
         self.script.lsstcam.set_init_guider = unittest.mock.AsyncMock()
 
         # Set default ROI constants for testing
@@ -740,6 +744,14 @@ class TestMainTelTrackTargetAndTakeImageLSSTCam(
         )
 
         return [self.visit_id]
+
+    async def wait_for_camera_shutter_state_side_effect(
+        self,
+        expected_states: set[CameraShutterDetailedState],
+        timeout: float,
+    ):
+        self.log.info("here")
+        await asyncio.sleep(1.0)
 
     async def emulate_aos_closed_loop(self, visit_id):
         if self.mtaos_closed_loop_state == ClosedLoopState.IDLE:
