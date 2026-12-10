@@ -44,6 +44,10 @@ ESS_INDOOR_INDEX = 112
 
 VENT_PARAMS = mtcs_constants.SimonyiVentParameters()
 
+# Telescope elevation (deg) used for the mirror cover operations, to reduce
+# the chance of open/close operation failures.
+MIRROR_COVER_ELEVATION = 70.0
+
 
 class VentCondition(enum.IntEnum):
     TEMPERATURE_CONDITION_MET = enum.auto()
@@ -110,9 +114,13 @@ class PrepareForVent(salobj.BaseScript):
     - "Disabling dome following": before disabling dome following.
     - "Pointing dome shutter away from the sun": before the initial dome
       slew.
-    - "Pointing telescope to initial dome azimuth": before the one-time
-      telescope move.
+    - "Pointing telescope to higher elevation for mirror cover operation":
+      before moving the telescope to ``MIRROR_COVER_ELEVATION`` for the
+      mirror cover operation.
     - "Closing mirror covers": before closing the mirror covers.
+    - "Pointing telescope to initial dome azimuth": before moving the
+      telescope back to ``VENT_PARAMS.tel_vent_elevation`` once the mirror
+      covers are closed.
     - "Waiting for outside temperature to drop below in-dome temperature":
       before the temperature gate.
     - "Sun at ... deg elevation, waiting ...s for sun to drop below ... deg
@@ -786,9 +794,29 @@ class PrepareForVent(salobj.BaseScript):
         )
         await self.mtcs.slew_dome_to(dome_target_az)
 
-        await self.checkpoint("Pointing telescope to initial dome azimuth.")
+        await self.checkpoint(
+            "Pointing telescope to higher elevation for mirror cover operation."
+        )
 
         tel_az = angle_wrap_center(dome_target_az).deg
+
+        self.log.info(
+            f"Pointing telescope to {tel_az:.1f} deg az (with the dome) at "
+            f"{MIRROR_COVER_ELEVATION} deg elevation for mirror cover operations."
+        )
+        await self.mtcs.point_azel(
+            target_name="Mirror Cover Position",
+            az=tel_az,
+            el=MIRROR_COVER_ELEVATION,
+            rot_tel=self.mtcs.tel_park_rot,
+            wait_dome=False,
+        )
+        await self.mtcs.stop_tracking()
+
+        await self.checkpoint("Closing mirror covers.")
+        await self.mtcs.close_m1_cover()
+
+        await self.checkpoint("Pointing telescope to initial dome azimuth.")
 
         self.log.info(
             f"Pointing telescope to {tel_az:.1f} deg az (with the dome) at "
@@ -802,9 +830,6 @@ class PrepareForVent(salobj.BaseScript):
             wait_dome=False,
         )
         await self.mtcs.stop_tracking()
-
-        await self.checkpoint("Closing mirror covers.")
-        await self.mtcs.close_m1_cover()
 
         outside_temp = (
             float(np.median(self._outside_temperature_history))

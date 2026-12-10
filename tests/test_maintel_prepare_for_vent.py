@@ -23,13 +23,14 @@ import collections
 import contextlib
 import types
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import astropy.units as u
 import numpy as np
 from astropy.stats import circmean
 from lsst.ts import salobj, standardscripts
 from lsst.ts.maintel.standardscripts.prepare_for.vent import (
+    MIRROR_COVER_ELEVATION,
     VENT_PARAMS,
     PrepareForVent,
     VentCondition,
@@ -346,21 +347,32 @@ class TestPrepareForVent(
             assert len(louver_calls) == 1
             assert louver_calls[0] == {louver.name: 100.0 for louver in MTDome.Louver}
 
-            # The telescope is repositioned twice: once at the very start
-            # (reusing the just-commanded away-from-sun dome target), and
-            # once more to follow the dome after the sun drops below the
-            # sun horizon limit. Dome azimuths are wrapped to the mount's
-            # [-260, 260] deg travel range before being sent to the
-            # telescope: initial_dome_az is already in range, but 250.0 is
-            # not and comes out as -110.0.
+            # The telescope is pointed three times: twice at the very start
+            # (first up to MIRROR_COVER_ELEVATION for the mirror cover
+            # operation, then to the venting elevation, both reusing the
+            # just-commanded away-from-sun dome target), and once more to
+            # follow the dome after the sun drops below the sun horizon
+            # limit. Dome azimuths are wrapped to the mount's [-260, 260] deg
+            # travel range before being sent to the telescope:
+            # initial_dome_az is already in range, but 250.0 is not and comes
+            # out as -110.0.
             telescope_az_calls = [
                 call.kwargs["az"] for call in self.script.mtcs.point_azel.call_args_list
             ]
             assert telescope_az_calls == [
                 angle_wrap_center(initial_dome_az).deg,
+                angle_wrap_center(initial_dome_az).deg,
                 angle_wrap_center(250.0).deg,
             ]
-            assert self.script.mtcs.stop_tracking.await_count == 2
+            telescope_el_calls = [
+                call.kwargs["el"] for call in self.script.mtcs.point_azel.call_args_list
+            ]
+            assert telescope_el_calls == [
+                MIRROR_COVER_ELEVATION,
+                VENT_PARAMS.tel_vent_elevation,
+                VENT_PARAMS.tel_vent_elevation,
+            ]
+            assert self.script.mtcs.stop_tracking.await_count == 3
 
     @patch.multiple(
         PrepareForVent,
@@ -379,14 +391,25 @@ class TestPrepareForVent(
             self.script.mtcs.slew_dome_to.assert_awaited_once_with(
                 VENT_PARAMS.dome_min_az
             )
-            self.script.mtcs.point_azel.assert_awaited_once_with(
-                target_name="Vent Position",
-                az=VENT_PARAMS.dome_min_az,
-                el=VENT_PARAMS.tel_vent_elevation,
-                rot_tel=self.script.mtcs.tel_park_rot,
-                wait_dome=False,
-            )
-            self.script.mtcs.stop_tracking.assert_awaited_once()
+            # The telescope is raised for the mirror cover operation, then
+            # moved to the venting elevation once the covers are closed.
+            assert self.script.mtcs.point_azel.await_args_list == [
+                call(
+                    target_name="Mirror Cover Position",
+                    az=VENT_PARAMS.dome_min_az,
+                    el=MIRROR_COVER_ELEVATION,
+                    rot_tel=self.script.mtcs.tel_park_rot,
+                    wait_dome=False,
+                ),
+                call(
+                    target_name="Vent Position",
+                    az=VENT_PARAMS.dome_min_az,
+                    el=VENT_PARAMS.tel_vent_elevation,
+                    rot_tel=self.script.mtcs.tel_park_rot,
+                    wait_dome=False,
+                ),
+            ]
+            assert self.script.mtcs.stop_tracking.await_count == 2
             self.script.mtcs.close_m1_cover.assert_awaited_once()
             self.script.wait_for_vent_condition.assert_awaited_once()
             self.script.vent_while_sun_sets.assert_awaited_once()
