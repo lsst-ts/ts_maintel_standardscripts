@@ -1,0 +1,1 @@
+In ``prepare_for/vent.py``, added a ``park_dome_at_louver_position`` configuration option (default True) to end the script by parking the dome at the pneumatic louver position (328 deg).

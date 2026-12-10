@@ -1,0 +1,1 @@
+In ``prepare_for/vent.py``, fixed a bug that prevented the checkpoint message from updating while waiting for the outside temperature to drop below the in-dome temperature.
