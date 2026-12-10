@@ -48,6 +48,10 @@ VENT_PARAMS = mtcs_constants.SimonyiVentParameters()
 # the chance of open/close operation failures.
 MIRROR_COVER_ELEVATION = 70.0
 
+# Optimal dome azimuth position (deg) to access the pneumatic louver controls
+# from L8.
+PNEUMATIC_LOUVER_AZ = 328.0
+
 
 class VentCondition(enum.IntEnum):
     TEMPERATURE_CONDITION_MET = enum.auto()
@@ -80,11 +84,11 @@ class PrepareForVent(salobj.BaseScript):
     sun-avoidance model responsible for capping any sun-facing louver in
     real time -- this script does not duplicate that logic (see
     `assert_eas_enabled`). By the time the sun reaches
-    ``self.sun_elevation_stop`` the dome shutter and all louvers are
+    ``sun_elevation_stop`` the dome shutter and all louvers are
     fully opened and the script ends. If the temperature condition is never
     met, the dome is repositioned for the wind one last time and the
     shutter/louvers are opened directly once the sun reaches
-    ``self.sun_elevation_stop``, without the progressive adjustments.
+    ``sun_elevation_stop``, without the progressive adjustments.
 
     Parameters
     ----------
@@ -108,6 +112,8 @@ class PrepareForVent(salobj.BaseScript):
     - ``sun_elevation_stop``: solar elevation (deg) at which the script ends
       (default: -3). Overrides ``VENT_PARAMS.sun_elevation_stop``;
       if `None`, ``VENT_PARAMS.sun_elevation_stop`` is used.
+    - ``park_dome_at_louver_position``: if `True` (default), end the script
+      by parking the dome at the pneumatic louver position (328 deg).
 
     **Checkpoints**
 
@@ -143,6 +149,8 @@ class PrepareForVent(salobj.BaseScript):
       condition was met; opening dome shutters and louvers to 100 percent":
       if venting never started because the temperature condition was never
       met.
+    - "Parking dome at pneumatic louver position (... deg)": at the end of
+      the script, if ``park_dome_at_louver_position`` is enabled.
     """
 
     def __init__(self, index):
@@ -168,6 +176,7 @@ class PrepareForVent(salobj.BaseScript):
         )
         self.louvers = "all"
         self.sun_elevation_stop = VENT_PARAMS.sun_elevation_stop
+        self.park_dome_at_louver_position = True
         self._active_louvers = None
 
         # Last position actually commanded, so open_dome_shutter_if_needed
@@ -210,6 +219,12 @@ class PrepareForVent(salobj.BaseScript):
                   - type: number
                   - type: "null"
                 default: -3.0
+              park_dome_at_louver_position:
+                description: >-
+                  If true, end the script by parking the dome at the
+                  pneumatic louver position ({PNEUMATIC_LOUVER_AZ} deg).
+                type: boolean
+                default: true
             additionalProperties: false
         """
         return yaml.safe_load(schema_yaml)
@@ -224,6 +239,7 @@ class PrepareForVent(salobj.BaseScript):
         """
         self.config = config
         self.louvers = config.louvers
+        self.park_dome_at_louver_position = config.park_dome_at_louver_position
         self.sun_elevation_stop = (
             VENT_PARAMS.sun_elevation_stop
             if config.sun_elevation_stop is None
@@ -867,3 +883,10 @@ class PrepareForVent(salobj.BaseScript):
             await self.open_dome_louvers_if_needed(
                 self.get_enabled_louver_positions(full_positions)
             )
+
+        if self.park_dome_at_louver_position:
+            await self.checkpoint(
+                "Parking dome at pneumatic louver position "
+                f"({PNEUMATIC_LOUVER_AZ} deg)."
+            )
+            await self.mtcs.slew_dome_to(PNEUMATIC_LOUVER_AZ)

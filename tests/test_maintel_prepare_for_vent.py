@@ -31,6 +31,7 @@ from astropy.stats import circmean
 from lsst.ts import salobj, standardscripts
 from lsst.ts.maintel.standardscripts.prepare_for.vent import (
     MIRROR_COVER_ELEVATION,
+    PNEUMATIC_LOUVER_AZ,
     VENT_PARAMS,
     PrepareForVent,
     VentCondition,
@@ -121,6 +122,18 @@ class TestPrepareForVent(
             await self.configure_script(sun_elevation_stop=None)
 
             assert self.script.sun_elevation_stop == VENT_PARAMS.sun_elevation_stop
+
+    async def test_config_defaults_park_dome_at_louver_position(self):
+        async with self.make_dry_script():
+            await self.configure_script()
+
+            assert self.script.park_dome_at_louver_position is True
+
+    async def test_config_overrides_park_dome_at_louver_position(self):
+        async with self.make_dry_script():
+            await self.configure_script(park_dome_at_louver_position=False)
+
+            assert self.script.park_dome_at_louver_position is False
 
     async def test_config_accepts_explicit_louver_list(self):
         async with self.make_dry_script():
@@ -329,6 +342,7 @@ class TestPrepareForVent(
                 VENT_PARAMS.dome_max_az,  # wind-facing positioning after the wait
                 expected_main_nudge,  # nudge between high and horizon
                 250.0,  # repositioned for wind after sunset, unclamped
+                PNEUMATIC_LOUVER_AZ,  # parked at the pneumatic louver position
             ]
 
             # open_dome_shutter_if_needed/open_dome_louvers_if_needed only
@@ -388,9 +402,12 @@ class TestPrepareForVent(
 
             self.script.mtcs.assert_all_enabled.assert_awaited_once()
             self.script.mtcs.disable_dome_following.assert_awaited_once()
-            self.script.mtcs.slew_dome_to.assert_awaited_once_with(
-                VENT_PARAMS.dome_min_az
-            )
+            # The dome is slewed away from the sun, then parked at the
+            # pneumatic louver position at the end of the script.
+            assert self.script.mtcs.slew_dome_to.await_args_list == [
+                call(VENT_PARAMS.dome_min_az),
+                call(PNEUMATIC_LOUVER_AZ),
+            ]
             # The telescope is raised for the mirror cover operation, then
             # moved to the venting elevation once the covers are closed.
             assert self.script.mtcs.point_azel.await_args_list == [
@@ -416,6 +433,22 @@ class TestPrepareForVent(
 
     @patch.multiple(
         PrepareForVent,
+        wait_for_vent_condition=AsyncMock(
+            return_value=VentCondition.TEMPERATURE_CONDITION_MET
+        ),
+        vent_while_sun_sets=AsyncMock(),
+    )
+    async def test_run_without_parking_dome(self):
+        async with self.make_dry_script():
+            await self.configure_script(park_dome_at_louver_position=False)
+            await self.run_script()
+
+            self.script.mtcs.slew_dome_to.assert_awaited_once_with(
+                VENT_PARAMS.dome_min_az
+            )
+
+    @patch.multiple(
+        PrepareForVent,
         wait_for_vent_condition=AsyncMock(return_value=VentCondition.SUN_ELEVATION),
         vent_while_sun_sets=AsyncMock(),
     )
@@ -425,7 +458,11 @@ class TestPrepareForVent(
             await self.run_script()
 
             self.script.vent_while_sun_sets.assert_not_awaited()
-            self.script.mtcs.slew_dome_to.assert_awaited_with(0.0)
+            assert self.script.mtcs.slew_dome_to.await_args_list == [
+                call(VENT_PARAMS.dome_min_az),
+                call(0.0),
+                call(PNEUMATIC_LOUVER_AZ),
+            ]
             self.script.mtcs.open_dome_shutter.assert_awaited_once()
             self.script.mtcs.open_dome_louvers.assert_awaited_once_with(
                 position={louver.name: 100.0 for louver in MTDome.Louver}
