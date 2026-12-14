@@ -206,7 +206,22 @@ class TestLsstCamCheckout(
             assert self.script.expected_dark_ingest_science == 189
             assert self.script.expected_dark_ingest_guider == 8
             assert self.script.expected_dark_ingest_wfs == 8
-            assert self.script.guider_ingestion_grace_period == 30
+            assert self.script.ingestion_timeout == 15
+            assert self.script.ingestion_warning_threshold == 10
+            assert self.script.guider_ingestion_grace_period == 5
+
+    async def test_set_metadata(self):
+        """Estimated duration includes the ingestion and guider waits."""
+        async with self.make_script():
+            await self.configure_script()
+
+            metadata = types.SimpleNamespace()
+            self.script.set_metadata(metadata)
+
+            assert metadata.duration == pytest.approx(
+                2 * (30.0 + 15 + 5 + self.script.lsstcam.read_out_time)
+            )
+            assert metadata.instrument == "LSSTCam"
 
     async def test_configure_metadata_overrides(self):
         """Ensure exposure metadata configuration can be overridden."""
@@ -402,7 +417,7 @@ class TestLsstCamCheckout(
 
             warning.assert_called_once()
             assert "Observed 1/8 guider sensor ingestions" in warning.call_args.args[0]
-            assert "within 30 seconds after science ingestion completed" in (
+            assert "within 5 seconds after science ingestion completed" in (
                 warning.call_args.args[0]
             )
             assert (
@@ -457,7 +472,7 @@ class TestLsstCamCheckout(
             assert (
                 "No guider sensor ingestions were observed" in warning.call_args.args[0]
             )
-            assert "within 30 seconds after science ingestion completed" in (
+            assert "within 5 seconds after science ingestion completed" in (
                 warning.call_args.args[0]
             )
             assert "may not be configured to produce guider data" in (
@@ -697,4 +712,39 @@ class TestLsstCamCheckout(
                 and "Ingestion time after endReadout: "
                 "MTOODS science sensors 6.8 s, WFOODS WFS sensors 2.7 s." in message
                 for message in info_messages
+            )
+
+    async def test_validate_ingestion_warns_on_slow_ingestion(self):
+        """Warn without failing when ingestion exceeds the threshold."""
+        async with self.make_script():
+            await self.configure_script()
+            self.script.expected_dark_ingest_guider = 0
+
+            obsid = f"MC_O_{self.dayobs}_000001"
+            end_readout_time = 1000.0
+            mtoods_events = [
+                self.make_ingest_event(obsid, "R01", "S00", end_readout_time + 12.3),
+            ]
+            wfoods_events = [
+                self.make_ingest_event(obsid, "R44", "SW0", end_readout_time + 2.7),
+            ]
+
+            with unittest.mock.patch.object(self.script.log, "warning") as warning:
+                self.script._validate_ingestion(
+                    mtoods_events=mtoods_events,
+                    mtoods_obsid=obsid,
+                    wfoods_events=wfoods_events,
+                    wfoods_obsid=obsid,
+                    expected_science=1,
+                    expected_wfs=1,
+                    image_label="dark",
+                    end_readout_time=end_readout_time,
+                )
+
+            warning.assert_called_once()
+            message = warning.call_args.args[0]
+            assert (
+                f"Slow dark ingestion for obsid {obsid}: required ingestion "
+                f"took more than 10 seconds after endReadout "
+                f"(MTOODS science sensors 12.3 s, WFOODS WFS sensors 2.7 s)." in message
             )
