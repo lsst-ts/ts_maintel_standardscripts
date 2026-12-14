@@ -1,0 +1,1 @@
+In ``base_lsstcam_checkout.py``, reduced the OODS ingestion timeout from 120 s to 15 s and added a warning when ingestion takes longer than 10 s.
