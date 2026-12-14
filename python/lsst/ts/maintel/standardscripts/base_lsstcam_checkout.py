@@ -27,7 +27,6 @@ from contextlib import asynccontextmanager
 import yaml
 from lsst.ts import salobj, utils
 from lsst.ts.observatory.control.maintel.lsstcam import LSSTCam, LSSTCamUsages
-from lsst.ts.standardscripts.utils import get_topic_time_utc
 
 
 class BaseLsstCamCheckout(salobj.BaseScript):
@@ -59,6 +58,9 @@ class BaseLsstCamCheckout(salobj.BaseScript):
     the script waits up to ``self.guider_ingestion_grace_period`` seconds for
     eight guider-sensor ingestions. Guider ingestion is reported but is not
     required by the checkout.
+
+    For each OODS service the script logs the ingestion time, from
+    ``endReadout`` to the last required ingestion.
 
     DARK frames exercise image acquisition and OODS ingestion, including WFS
     coverage, without opening the shutter.
@@ -320,6 +322,9 @@ class BaseLsstCamCheckout(salobj.BaseScript):
         ``self.guider_ingestion_grace_period`` additional seconds. Missing
         guider ingestions are reported but do not fail validation.
 
+        Ingestion times are measured from the ``endReadout`` event of the
+        exposure.
+
         Parameters
         ----------
         expected_science : `int`
@@ -348,12 +353,19 @@ class BaseLsstCamCheckout(salobj.BaseScript):
         flush_time = utils.current_tai()
         self.lsstcam.rem.mtoods.evt_imageInOODS.flush()
         self.wfoods.evt_imageInOODS.flush()
+        self.lsstcam.rem.mtcamera.evt_endReadout.flush()
 
         try:
             yield
         except Exception:
             raise
         else:
+            end_readout_time = (
+                await self.lsstcam.rem.mtcamera.evt_endReadout.next(
+                    flush=False, timeout=self.lsstcam.fast_timeout
+                )
+            ).private_sndStamp
+
             self.log.info(
                 f"Waiting for MTOODS '{image_label}' science ingestion events "
                 f"for the latest exposure."
@@ -386,6 +398,7 @@ class BaseLsstCamCheckout(salobj.BaseScript):
                 expected_science=expected_science,
                 expected_wfs=expected_wfs,
                 image_label=image_label,
+                end_readout_time=end_readout_time,
             )
 
     async def _collect_ingestion_events(
@@ -529,13 +542,15 @@ class BaseLsstCamCheckout(salobj.BaseScript):
         expected_science,
         expected_wfs,
         image_label,
+        end_readout_time,
     ):
         """Validate collected ingestion events.
 
         Check that MTOODS received the expected science sensors and WFOODS
         received the expected wavefront sensors for the same exposure.
         Guider events observed in MTOODS are reported but do not contribute
-        to the required total.
+        to the required total. On success, the time from ``endReadout`` to
+        the last required ingestion of each OODS service is logged.
 
         Parameters
         ----------
@@ -554,6 +569,10 @@ class BaseLsstCamCheckout(salobj.BaseScript):
         image_label : `str`
             Label for the image type, used in log and error
             messages.
+        end_readout_time : `float`
+            TAI timestamp of the exposure's ``endReadout`` event, which
+            ingestion times are measured from.
+
         Raises
         ------
         RuntimeError
@@ -666,13 +685,29 @@ class BaseLsstCamCheckout(salobj.BaseScript):
                 f"and MTOODS ingestion."
             )
 
-        ingest_event_time = get_topic_time_utc((mtoods_events or wfoods_events)[0])
+        # Seconds from endReadout to the last required ingestion in each OODS.
+        ingestion_times = {}
+        for label, events, pairs in (
+            ("MTOODS science sensors", mtoods_events, science_pairs),
+            ("WFOODS WFS sensors", wfoods_events, wfs_pairs),
+        ):
+            if pairs:
+                last_ingestion_time = max(
+                    event.private_sndStamp
+                    for event in events
+                    if event.statusCode == 0 and (event.raft, event.sensor) in pairs
+                )
+                ingestion_times[label] = last_ingestion_time - end_readout_time
+        timing = ", ".join(
+            f"{label} {elapsed:.1f} s" for label, elapsed in ingestion_times.items()
+        )
+
         self.log.info(
             f"{image_label.capitalize()} exposure ingestion "
             f"verified successfully: {received_total} required sensors "
             f"({science_count} science sensors, {wfs_count} WFS sensors) "
-            f"for obsid {observed_obsid} "
-            f"at {ingest_event_time} UT."
+            f"for obsid {observed_obsid}. "
+            f"Ingestion time after endReadout: {timing}."
         )
 
     @staticmethod
