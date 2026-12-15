@@ -27,7 +27,6 @@ from contextlib import asynccontextmanager
 import yaml
 from lsst.ts import salobj, utils
 from lsst.ts.observatory.control.maintel.lsstcam import LSSTCam, LSSTCamUsages
-from lsst.ts.standardscripts.utils import get_topic_time_utc
 
 
 class BaseLsstCamCheckout(salobj.BaseScript):
@@ -55,10 +54,16 @@ class BaseLsstCamCheckout(salobj.BaseScript):
       and verifying each dark frame.
 
     Each exposure requires 189 science-sensor ingestions from MTOODS and eight
-    wavefront-sensor ingestions from WFOODS. After science ingestion completes,
-    the script waits up to ``self.guider_ingestion_grace_period`` seconds for
-    eight guider-sensor ingestions. Guider ingestion is reported but is not
-    required by the checkout.
+    wavefront-sensor ingestions from WFOODS within ``self.ingestion_timeout``
+    seconds after the camera publishes ``endReadout``. After science ingestion
+    completes, the script waits up to ``self.guider_ingestion_grace_period``
+    seconds for eight guider-sensor ingestions. Guider ingestion is reported
+    but is not required by the checkout.
+
+    For each OODS service the script logs the ingestion time, from
+    ``endReadout`` to the last required ingestion, and warns when it exceeds
+    ``self.ingestion_warning_threshold`` seconds. Slow ingestion delays the
+    MTAOS corrections even when the checkout passes.
 
     DARK frames exercise image acquisition and OODS ingestion, including WFS
     coverage, without opening the shutter.
@@ -118,11 +123,13 @@ class BaseLsstCamCheckout(salobj.BaseScript):
         self.wfoods = None
         self.dark_exptime: float | None = None
         self.ndarks: int | None = None
-        self.ingestion_timeout = 120  # max time to wait for ingestion events
+        # Normal ingestion completes in about 7s (99% within ~10s).
+        self.ingestion_timeout = 15
+        self.ingestion_warning_threshold = 10
         self.expected_dark_ingest_science = len(self._EXPECTED_SCIENCE_SENSOR_PAIRS)
         self.expected_dark_ingest_wfs = len(self._EXPECTED_WFS_SENSOR_PAIRS)
         self.expected_dark_ingest_guider = len(self._EXPECTED_GUIDER_SENSOR_PAIRS)
-        self.guider_ingestion_grace_period = 30  # seconds
+        self.guider_ingestion_grace_period = 5
         self.program = None
         self.reason = None
         self.note = None
@@ -313,12 +320,15 @@ class BaseLsstCamCheckout(salobj.BaseScript):
         Logs the total expected ingestion count, flushes MTOODS and WFOODS
         events, runs the camera command inside the context, and verifies
         ingestion for the latest exposure. Only events related to the current
-        exposure are considered. After the command completes, it waits for
-        ingestion events and validates that the expected number of science
-        and WFS ingestions are received. Once science ingestion is complete,
-        guider ingestion is observed for up to
-        ``self.guider_ingestion_grace_period`` additional seconds. Missing
-        guider ingestions are reported but do not fail validation.
+        exposure are considered. After the command completes, it waits up to
+        ``self.ingestion_timeout`` seconds for ingestion events and validates
+        that the expected number of science and WFS ingestions are received.
+        Once science ingestion is complete, guider ingestion is observed for
+        up to ``self.guider_ingestion_grace_period`` additional seconds.
+        Missing guider ingestions are reported but do not fail validation.
+
+        Ingestion times are measured from the ``endReadout`` event of the
+        exposure.
 
         Parameters
         ----------
@@ -348,12 +358,19 @@ class BaseLsstCamCheckout(salobj.BaseScript):
         flush_time = utils.current_tai()
         self.lsstcam.rem.mtoods.evt_imageInOODS.flush()
         self.wfoods.evt_imageInOODS.flush()
+        self.lsstcam.rem.mtcamera.evt_endReadout.flush()
 
         try:
             yield
         except Exception:
             raise
         else:
+            end_readout_time = (
+                await self.lsstcam.rem.mtcamera.evt_endReadout.next(
+                    flush=False, timeout=self.lsstcam.fast_timeout
+                )
+            ).private_sndStamp
+
             self.log.info(
                 f"Waiting for MTOODS '{image_label}' science ingestion events "
                 f"for the latest exposure."
@@ -386,6 +403,7 @@ class BaseLsstCamCheckout(salobj.BaseScript):
                 expected_science=expected_science,
                 expected_wfs=expected_wfs,
                 image_label=image_label,
+                end_readout_time=end_readout_time,
             )
 
     async def _collect_ingestion_events(
@@ -529,13 +547,16 @@ class BaseLsstCamCheckout(salobj.BaseScript):
         expected_science,
         expected_wfs,
         image_label,
+        end_readout_time,
     ):
         """Validate collected ingestion events.
 
         Check that MTOODS received the expected science sensors and WFOODS
         received the expected wavefront sensors for the same exposure.
         Guider events observed in MTOODS are reported but do not contribute
-        to the required total.
+        to the required total. On success, the time from ``endReadout`` to
+        the last required ingestion of each OODS service is logged, with a
+        warning when it exceeds ``self.ingestion_warning_threshold`` seconds.
 
         Parameters
         ----------
@@ -554,6 +575,10 @@ class BaseLsstCamCheckout(salobj.BaseScript):
         image_label : `str`
             Label for the image type, used in log and error
             messages.
+        end_readout_time : `float`
+            TAI timestamp of the exposure's ``endReadout`` event, which
+            ingestion times are measured from.
+
         Raises
         ------
         RuntimeError
@@ -564,7 +589,7 @@ class BaseLsstCamCheckout(salobj.BaseScript):
             raise RuntimeError(
                 f"No MTOODS '{image_label}' science ingestion events received "
                 f"for the latest exposure within "
-                f"{self.ingestion_timeout} seconds. This usually "
+                f"{self.ingestion_timeout} seconds after readout. This usually "
                 f"means there is a problem with MTOODS image ingestion."
             )
 
@@ -572,7 +597,7 @@ class BaseLsstCamCheckout(salobj.BaseScript):
             raise RuntimeError(
                 f"No WFOODS '{image_label}' WFS ingestion events received "
                 f"for the latest exposure within "
-                f"{self.ingestion_timeout} seconds. This usually "
+                f"{self.ingestion_timeout} seconds after readout. This usually "
                 f"means there is a problem with WFOODS image ingestion."
             )
 
@@ -628,7 +653,10 @@ class BaseLsstCamCheckout(salobj.BaseScript):
                 f"required ingestions "
                 f"({science_count}/{expected_science} science sensors, "
                 f"{wfs_count}/{expected_wfs} WFS sensors) "
-                f"within {self.ingestion_timeout} seconds."
+                f"within {self.ingestion_timeout} seconds after readout. "
+                f"Required ingestion normally completes about 7 seconds "
+                f"after readout, so this indicates slow or stalled OODS "
+                f"ingestion."
             )
 
         if guider_count >= self.expected_dark_ingest_guider:
@@ -666,14 +694,41 @@ class BaseLsstCamCheckout(salobj.BaseScript):
                 f"and MTOODS ingestion."
             )
 
-        ingest_event_time = get_topic_time_utc((mtoods_events or wfoods_events)[0])
+        # Seconds from endReadout to the last required ingestion in each OODS.
+        ingestion_times = {}
+        for label, events, pairs in (
+            ("MTOODS science sensors", mtoods_events, science_pairs),
+            ("WFOODS WFS sensors", wfoods_events, wfs_pairs),
+        ):
+            if pairs:
+                last_ingestion_time = max(
+                    event.private_sndStamp
+                    for event in events
+                    if event.statusCode == 0 and (event.raft, event.sensor) in pairs
+                )
+                ingestion_times[label] = last_ingestion_time - end_readout_time
+        timing = ", ".join(
+            f"{label} {elapsed:.1f} s" for label, elapsed in ingestion_times.items()
+        )
+
         self.log.info(
             f"{image_label.capitalize()} exposure ingestion "
             f"verified successfully: {received_total} required sensors "
             f"({science_count} science sensors, {wfs_count} WFS sensors) "
-            f"for obsid {observed_obsid} "
-            f"at {ingest_event_time} UT."
+            f"for obsid {observed_obsid}. "
+            f"Ingestion time after endReadout: {timing}."
         )
+
+        if any(
+            elapsed > self.ingestion_warning_threshold
+            for elapsed in ingestion_times.values()
+        ):
+            self.log.warning(
+                f"Slow {image_label} ingestion for obsid {observed_obsid}: "
+                f"required ingestion took more than "
+                f"{self.ingestion_warning_threshold} seconds after endReadout "
+                f"({timing}). Slow ingestion delays the MTAOS corrections."
+            )
 
     @staticmethod
     def _group_by_raft(pairs):

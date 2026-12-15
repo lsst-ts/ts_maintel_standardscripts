@@ -1,0 +1,1 @@
+In ``base_lsstcam_checkout.py``, logged the time from ``endReadout`` to the last required MTOODS and WFOODS ingestion of each image.
